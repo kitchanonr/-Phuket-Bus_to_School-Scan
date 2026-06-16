@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scan QR — Electric Bus</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: #000;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Segoe UI', sans-serif;
+    }
+
+    #scanner-wrap {
+      position: relative;
+      width: 100%;
+      height: 100vh;
+    }
+
+    #scanner-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    #scanner-canvas { display: none; }
+
+    .scanner-frame {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 250px;
+      height: 250px;
+      border: 3px solid #4ade80;
+      border-radius: 16px;
+      box-shadow: 0 0 0 2000px rgba(0,0,0,0.5);
+      pointer-events: none;
+    }
+
+    .top-bar {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      padding: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 10;
+    }
+
+    .route-pill {
+      background: rgba(255,255,255,0.15);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 20px;
+    }
+
+    .close-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.15);
+      border: none;
+      color: #fff;
+      font-size: 20px;
+      cursor: pointer;
+    }
+
+    .status-bar {
+      position: absolute;
+      bottom: 40px;
+      left: 0; right: 0;
+      text-align: center;
+      color: #fff;
+      font-size: 16px;
+      padding: 0 24px;
+      z-index: 10;
+    }
+
+    .start-overlay {
+      position: absolute;
+      inset: 0;
+      background: #0f2a4a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      z-index: 20;
+      text-align: center;
+      padding: 24px;
+    }
+
+    .start-overlay .icon { font-size: 56px; }
+    .start-overlay h2 { color: #fff; font-size: 20px; font-weight: 600; }
+    .start-overlay p { color: rgba(255,255,255,0.6); font-size: 14px; max-width: 280px; line-height: 1.5; }
+
+    .start-btn {
+      background: #16a34a;
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      padding: 16px 36px;
+      font-size: 17px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .flash {
+      position: absolute;
+      inset: 0;
+      background: rgba(34,197,94,0.35);
+      display: none;
+      z-index: 5;
+    }
+
+    .config-note {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.3);
+      text-align: center;
+      z-index: 20;
+    }
+  </style>
+</head>
+<body>
+
+<div id="scanner-wrap">
+  <!-- Start screen (camera only starts after a tap, which guarantees the permission prompt fires) -->
+  <div class="start-overlay" id="start-overlay">
+    <div class="icon">📷</div>
+    <h2>Ready to scan</h2>
+    <p id="route-info">Loading route…</p>
+    <button class="start-btn" onclick="startCamera()">Open Camera</button>
+  </div>
+
+  <div class="top-bar" style="display:none" id="top-bar">
+    <span class="route-pill" id="route-pill">Route</span>
+    <button class="close-btn" onclick="window.close()">✕</button>
+  </div>
+
+  <video id="scanner-video" autoplay playsinline muted></video>
+  <canvas id="scanner-canvas"></canvas>
+  <div class="scanner-frame" id="scanner-frame" style="display:none"></div>
+  <div class="flash" id="scan-flash"></div>
+  <div class="status-bar" id="status-bar" style="display:none">Point camera at student's QR code</div>
+</div>
+
+<script>
+  // ====== CONFIG: set this to your deployed Apps Script Web App URL ======
+  // Example: https://script.google.com/macros/s/AKfycb.../exec
+  const APPS_SCRIPT_URL = 'YOUR_APPS_SCRIPT_WEB_APP_URL_HERE';
+  // =========================================================================
+
+  function getParam(name) {
+    return new URLSearchParams(window.location.search).get(name);
+  }
+
+  const route = getParam('route') || '1';
+  const ROUTE_LABELS = { '1': 'Route 1', '2': 'Route 2' };
+  document.getElementById('route-info').textContent =
+    'Scanning for ' + (ROUTE_LABELS[route] || 'Unknown Route');
+  document.getElementById('route-pill').textContent = ROUTE_LABELS[route] || 'Unknown Route';
+
+  let stream = null;
+  let scanning = false;
+
+  function startCamera() {
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+      .then(s => {
+        stream = s;
+        document.getElementById('scanner-video').srcObject = s;
+        document.getElementById('start-overlay').style.display = 'none';
+        document.getElementById('top-bar').style.display = 'flex';
+        document.getElementById('scanner-frame').style.display = 'block';
+        document.getElementById('status-bar').style.display = 'block';
+        scanning = true;
+        requestAnimationFrame(scanFrame);
+      })
+      .catch(err => {
+        document.getElementById('route-info').textContent =
+          'Camera permission denied. Please allow camera access in your browser settings and reload this page.';
+        console.error(err);
+      });
+  }
+
+  function scanFrame() {
+    if (!scanning) return;
+    const video  = document.getElementById('scanner-video');
+    const canvas = document.getElementById('scanner-canvas');
+
+    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+      canvas.width  = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const code = jsQR(imageData.data, imageData.width, imageData.height);
+
+      if (code && code.data) {
+        onScanned(code.data);
+        return;
+      }
+    }
+    requestAnimationFrame(scanFrame);
+  }
+
+  function onScanned(scannedText) {
+    scanning = false;
+
+    const flash = document.getElementById('scan-flash');
+    flash.style.display = 'block';
+    setTimeout(() => flash.style.display = 'none', 250);
+
+    document.getElementById('status-bar').textContent = 'Logging ride…';
+
+    let token = scannedText;
+    try {
+      const url = new URL(scannedText);
+      token = url.searchParams.get('scan') || scannedText;
+    } catch (e) {
+      // raw token, not a URL
+    }
+
+    logRide(token, route);
+  }
+
+  // Calls the Apps Script backend via fetch(). Content-Type is text/plain
+  // on purpose — this avoids a CORS preflight request, which Apps Script
+  // Web Apps do not handle. The body is still valid JSON underneath.
+  function logRide(token, route) {
+    fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'logRide', token: token, route: route })
+    })
+      .then(res => res.json())
+      .then(onLogged)
+      .catch(onLogError);
+  }
+
+  function onLogged(result) {
+    const statusBar = document.getElementById('status-bar');
+    if (result.success) {
+      statusBar.textContent = '✅ ' + result.name + ' (' + result.school + ') logged!';
+    } else {
+      statusBar.textContent = '❌ ' + result.message;
+    }
+    setTimeout(() => {
+      statusBar.textContent = 'Point camera at student\'s QR code';
+      scanning = true;
+      requestAnimationFrame(scanFrame);
+    }, 1800);
+  }
+
+  function onLogError(err) {
+    document.getElementById('status-bar').textContent = '❌ Error logging ride. Trying again…';
+    console.error(err);
+    setTimeout(() => {
+      scanning = true;
+      requestAnimationFrame(scanFrame);
+    }, 1500);
+  }
+
+  // Stop camera when tab closes
+  window.addEventListener('beforeunload', () => {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+  });
+</script>
+
+</body>
+</html>
